@@ -10,6 +10,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.TestPropertySource;
 
 /**
  * Live MongoDB Atlas + OpenAPI integration check.
@@ -17,6 +18,10 @@ import org.springframework.http.ResponseEntity;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @EnabledIfEnvironmentVariable(named = "MONGODB_URI", matches = ".+")
+@TestPropertySource(properties = {
+        "app.jwt.secret=${JWT_SECRET:dGVzdC1vbmx5LWp3dC1zZWNyZXQta2V5LWF0LWxlYXN0LTMyLWJ5dGVzLWZvci1qdW5pdA==}",
+        "app.jwt.expiration=${JWT_EXPIRATION:3600000}"
+})
 class MongoAtlasConnectivityTest {
 
     @Autowired
@@ -34,10 +39,14 @@ class MongoAtlasConnectivityTest {
     }
 
     @Test
-    void openApiSpecificationEndpointIsAvailable() {
+    void openApiSpecificationEndpointIsAvailableAndDocumentsAuthEndpoints() {
         ResponseEntity<String> openApiResponse = restTemplate.getForEntity("/v3/api-docs", String.class);
 
         assertThat(openApiResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(openApiResponse.getBody()).contains("/api/health");
+        assertThat(openApiResponse.getBody()).contains("/api/auth/register");
+        assertThat(openApiResponse.getBody()).contains("/api/auth/login");
+        assertThat(openApiResponse.getBody()).contains("/api/users/me");
+        assertThat(openApiResponse.getBody()).contains("bearerAuth");
     }
 }

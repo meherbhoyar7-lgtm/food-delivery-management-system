@@ -6,15 +6,28 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fooddelivery.dto.response.HealthResponse;
+import com.fooddelivery.security.JwtAccessDeniedHandler;
+import com.fooddelivery.security.JwtAuthenticationEntryPoint;
+import com.fooddelivery.security.JwtAuthenticationFilter;
+import com.fooddelivery.security.JwtService;
+import com.fooddelivery.security.SecurityConfig;
 import com.fooddelivery.service.HealthService;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(HealthController.class)
+@Import({
+        SecurityConfig.class,
+        JwtAuthenticationFilter.class,
+        JwtAuthenticationEntryPoint.class,
+        JwtAccessDeniedHandler.class
+})
 class HealthControllerTest {
 
     @Autowired
@@ -22,6 +35,12 @@ class HealthControllerTest {
 
     @MockitoBean
     private HealthService healthService;
+
+    @MockitoBean
+    private JwtService jwtService;
+
+    @MockitoBean
+    private UserDetailsService userDetailsService;
 
     @Test
     void getHealthReturns200WhenDatabaseIsUp() throws Exception {
