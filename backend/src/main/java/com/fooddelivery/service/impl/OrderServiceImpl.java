@@ -2,6 +2,7 @@ package com.fooddelivery.service.impl;
 
 import com.fooddelivery.config.OrderPricingProperties;
 import com.fooddelivery.domain.enums.OrderStatus;
+import com.fooddelivery.domain.enums.PaymentStatus;
 import com.fooddelivery.domain.enums.Role;
 import com.fooddelivery.domain.model.Cart;
 import com.fooddelivery.domain.model.CartItem;
@@ -12,13 +13,16 @@ import com.fooddelivery.domain.model.Order;
 import com.fooddelivery.domain.model.OrderItem;
 import com.fooddelivery.domain.model.Restaurant;
 import com.fooddelivery.dsa.map.CustomHashMap;
+import com.fooddelivery.dto.request.AcceptOrderRequest;
 import com.fooddelivery.dto.request.CancelOrderRequest;
 import com.fooddelivery.dto.request.DeliveryAddressRequest;
 import com.fooddelivery.dto.request.PlaceOrderRequest;
+import com.fooddelivery.dto.request.RejectOrderRequest;
 import com.fooddelivery.dto.request.UpdateOrderStatusRequest;
 import com.fooddelivery.dto.response.OrderResponse;
 import com.fooddelivery.dto.response.OrderTrackingResponse;
 import com.fooddelivery.dto.response.PagedResponse;
+import com.fooddelivery.dto.response.RestaurantOrderSummaryResponse;
 import com.fooddelivery.exception.ForbiddenOperationException;
 import com.fooddelivery.exception.InvalidRequestException;
 import com.fooddelivery.exception.ResourceConflictException;
@@ -30,6 +34,7 @@ import com.fooddelivery.repository.OrderRepository;
 import com.fooddelivery.repository.RestaurantRepository;
 import com.fooddelivery.service.DeliveryAssignmentService;
 import com.fooddelivery.service.OrderService;
+import com.fooddelivery.service.PaymentService;
 import com.fooddelivery.util.ObjectIdValidator;
 import com.fooddelivery.util.PaginationValidator;
 import java.math.BigDecimal;
@@ -39,9 +44,11 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
@@ -70,6 +77,9 @@ public class OrderServiceImpl implements OrderService {
             DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
+    private static final int MIN_REJECTION_REASON_LENGTH = 5;
+    private static final int MAX_REJECTION_REASON_LENGTH = 300;
+
     private static final Set<OrderStatus> CANCELLABLE_CUSTOMER_STATUSES =
             EnumSet.of(OrderStatus.PLACED, OrderStatus.CONFIRMED);
 
@@ -86,6 +96,7 @@ public class OrderServiceImpl implements OrderService {
     private final OrderPricingProperties pricingProperties;
     private final OrderNumberTrieIndex orderNumberTrieIndex;
     private final ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider;
+    private final ObjectProvider<PaymentService> paymentServiceProvider;
 
     public OrderServiceImpl(
             OrderRepository orderRepository,
@@ -103,6 +114,7 @@ public class OrderServiceImpl implements OrderService {
                 foodItemRepository,
                 pricingProperties,
                 new OrderNumberTrieIndex(),
+                null,
                 null
         );
     }
@@ -124,6 +136,30 @@ public class OrderServiceImpl implements OrderService {
                 foodItemRepository,
                 pricingProperties,
                 orderNumberTrieIndex,
+                null,
+                null
+        );
+    }
+
+    public OrderServiceImpl(
+            OrderRepository orderRepository,
+            CartRepository cartRepository,
+            RestaurantRepository restaurantRepository,
+            MenuRepository menuRepository,
+            FoodItemRepository foodItemRepository,
+            OrderPricingProperties pricingProperties,
+            OrderNumberTrieIndex orderNumberTrieIndex,
+            ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider
+    ) {
+        this(
+                orderRepository,
+                cartRepository,
+                restaurantRepository,
+                menuRepository,
+                foodItemRepository,
+                pricingProperties,
+                orderNumberTrieIndex,
+                deliveryAssignmentServiceProvider,
                 null
         );
     }
@@ -137,7 +173,8 @@ public class OrderServiceImpl implements OrderService {
             FoodItemRepository foodItemRepository,
             OrderPricingProperties pricingProperties,
             OrderNumberTrieIndex orderNumberTrieIndex,
-            ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider
+            ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider,
+            ObjectProvider<PaymentService> paymentServiceProvider
     ) {
         this.orderRepository = orderRepository;
         this.cartRepository = cartRepository;
@@ -147,6 +184,7 @@ public class OrderServiceImpl implements OrderService {
         this.pricingProperties = pricingProperties;
         this.orderNumberTrieIndex = orderNumberTrieIndex;
         this.deliveryAssignmentServiceProvider = deliveryAssignmentServiceProvider;
+        this.paymentServiceProvider = paymentServiceProvider;
     }
 
     @Override
@@ -330,6 +368,19 @@ public class OrderServiceImpl implements OrderService {
             int page,
             int size
     ) {
+        return getRestaurantOrders(ownerId, restaurantId, status, null, orderNumberPrefix, page, size);
+    }
+
+    @Override
+    public PagedResponse<OrderResponse> getRestaurantOrders(
+            String ownerId,
+            String restaurantId,
+            OrderStatus status,
+            String group,
+            String orderNumberPrefix,
+            int page,
+            int size
+    ) {
         List<String> targetRestaurantIds = resolveOwnedRestaurantIds(ownerId, restaurantId);
         Pageable pageable = PaginationValidator.toPageable(
                 page, size, Sort.by(Sort.Direction.DESC, "createdAt")
@@ -339,10 +390,81 @@ public class OrderServiceImpl implements OrderService {
         }
 
         List<String> trieMatches = resolveOrderNumberPrefixIds(orderNumberPrefix);
-        Page<Order> result = orderRepository.findOrdersForRestaurants(
-                targetRestaurantIds, status, orderNumberPrefix, trieMatches, pageable
-        );
+        Collection<OrderStatus> resolvedGroupStatuses = resolveRestaurantFilterGroup(group);
+
+        Page<Order> result = (status == null && resolvedGroupStatuses != null)
+                ? orderRepository.findOrdersForRestaurantsByStatuses(
+                        targetRestaurantIds, resolvedGroupStatuses, orderNumberPrefix, trieMatches, pageable
+                )
+                : orderRepository.findOrdersForRestaurants(
+                        targetRestaurantIds, status, orderNumberPrefix, trieMatches, pageable
+                );
         return PagedResponse.from(result.map(OrderResponse::from));
+    }
+
+    @Override
+    public RestaurantOrderSummaryResponse getRestaurantOrderSummary(String ownerId, String restaurantId) {
+        String normalizedRestaurantId = (restaurantId != null && !restaurantId.isBlank())
+                ? restaurantId.trim()
+                : null;
+        List<String> targetRestaurantIds = resolveOwnedRestaurantIds(ownerId, normalizedRestaurantId);
+        if (targetRestaurantIds.isEmpty()) {
+            return new RestaurantOrderSummaryResponse(
+                    normalizedRestaurantId, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ZERO_AMOUNT, pricingProperties.getCurrency()
+            );
+        }
+
+        List<Order> summaries = orderRepository.findOrderSummariesForRestaurants(targetRestaurantIds);
+        long total = 0;
+        long incoming = 0;
+        long accepted = 0;
+        long preparing = 0;
+        long ready = 0;
+        long outForDelivery = 0;
+        long delivered = 0;
+        long rejected = 0;
+        long cancelled = 0;
+        BigDecimal completedRevenue = ZERO_AMOUNT;
+
+        for (Order entry : summaries) {
+            if (entry == null || entry.getOrderStatus() == null) {
+                continue;
+            }
+            total++;
+            switch (entry.getOrderStatus()) {
+                case PLACED -> incoming++;
+                case CONFIRMED -> accepted++;
+                case PREPARING -> preparing++;
+                case READY_FOR_PICKUP -> ready++;
+                case OUT_FOR_DELIVERY -> outForDelivery++;
+                case DELIVERED -> {
+                    delivered++;
+                    BigDecimal orderTotal = entry.getGrandTotal() != null ? entry.getGrandTotal() : ZERO_AMOUNT;
+                    BigDecimal refunded = entry.getRefundedAmount() != null ? entry.getRefundedAmount() : ZERO_AMOUNT;
+                    BigDecimal netOrderRevenue = orderTotal.subtract(refunded).max(ZERO_AMOUNT);
+                    completedRevenue = completedRevenue.add(netOrderRevenue);
+                }
+                case REJECTED -> rejected++;
+                case CANCELLED -> cancelled++;
+            }
+        }
+
+        long activeCount = incoming + accepted + preparing + ready + outForDelivery;
+        return new RestaurantOrderSummaryResponse(
+                normalizedRestaurantId,
+                total,
+                incoming,
+                accepted,
+                preparing,
+                ready,
+                outForDelivery,
+                activeCount,
+                delivered,
+                rejected,
+                cancelled,
+                completedRevenue.setScale(2, RoundingMode.HALF_UP),
+                pricingProperties.getCurrency()
+        );
     }
 
     @Override
@@ -352,14 +474,81 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
+    public OrderResponse acceptOrder(String ownerId, String orderId, AcceptOrderRequest request) {
+        Order order = requireRestaurantOwnedOrder(ownerId, orderId);
+        OrderStatus currentStatus = order.getOrderStatus();
+        if (currentStatus == OrderStatus.CONFIRMED) {
+            throw new ResourceConflictException("Order has already been accepted.");
+        }
+        if (!isRestaurantTransitionAllowed(currentStatus, OrderStatus.CONFIRMED)) {
+            throw new ResourceConflictException(
+                    "Invalid order status transition from " + currentStatus + " to CONFIRMED."
+            );
+        }
+
+        String note = (request != null && request.note() != null && !request.note().isBlank())
+                ? request.note().trim()
+                : "Accepted by restaurant";
+
+        order.applyStatusTransition(OrderStatus.CONFIRMED, ownerId, Role.RESTAURANT, Instant.now(), note);
+        Order updated = saveOrderWithConflictHandling(order);
+        return OrderResponse.from(updated);
+    }
+
+    @Override
+    public OrderResponse rejectOrder(String ownerId, String orderId, RejectOrderRequest request) {
+        String reason = validateMeaningfulRejectionReason(request != null ? request.reason() : null);
+        Order order = requireRestaurantOwnedOrder(ownerId, orderId);
+        OrderStatus currentStatus = order.getOrderStatus();
+
+        if (currentStatus == OrderStatus.REJECTED) {
+            throw new ResourceConflictException("Order has already been rejected.");
+        }
+        if (!isRestaurantTransitionAllowed(currentStatus, OrderStatus.REJECTED)) {
+            throw new ResourceConflictException(
+                    "Invalid order status transition from " + currentStatus + " to REJECTED."
+            );
+        }
+
+        if (order.isPaidOrRefunded()
+                && order.getPaymentStatus() != PaymentStatus.REFUNDED
+                && paymentServiceProvider != null) {
+            paymentServiceProvider.ifAvailable(
+                    svc -> svc.initiateOrderRejectionRefund(ownerId, order.getId(), reason)
+            );
+        }
+
+        Order freshOrder = requireRestaurantOwnedOrder(ownerId, orderId);
+        if (!isRestaurantTransitionAllowed(freshOrder.getOrderStatus(), OrderStatus.REJECTED)) {
+            throw new ResourceConflictException(
+                    "Invalid order status transition from " + freshOrder.getOrderStatus() + " to REJECTED."
+            );
+        }
+
+        freshOrder.applyStatusTransition(OrderStatus.REJECTED, ownerId, Role.RESTAURANT, Instant.now(), reason);
+        Order updated = saveOrderWithConflictHandling(freshOrder);
+
+        if (deliveryAssignmentServiceProvider != null) {
+            deliveryAssignmentServiceProvider.ifAvailable(
+                    svc -> svc.cancelActiveAssignmentForOrder(updated.getId(), ownerId, Role.RESTAURANT, reason)
+            );
+        }
+        return OrderResponse.from(updated);
+    }
+
+    @Override
     public OrderResponse updateOrderStatus(String ownerId, String orderId, UpdateOrderStatusRequest request) {
         if (request == null || request.status() == null) {
             throw new InvalidRequestException("Target order status is required.");
         }
 
+        OrderStatus targetStatus = request.status();
+        if (targetStatus == OrderStatus.REJECTED) {
+            return rejectOrder(ownerId, orderId, new RejectOrderRequest(request.note()));
+        }
+
         Order order = requireRestaurantOwnedOrder(ownerId, orderId);
         OrderStatus currentStatus = order.getOrderStatus();
-        OrderStatus targetStatus = request.status();
 
         if (targetStatus == OrderStatus.OUT_FOR_DELIVERY || targetStatus == OrderStatus.DELIVERED) {
             if (isSystemDeliveryTransitionAllowed(currentStatus, targetStatus)) {
@@ -584,6 +773,44 @@ public class OrderServiceImpl implements OrderService {
                 .stream()
                 .map(Restaurant::getId)
                 .toList();
+    }
+
+    private static Collection<OrderStatus> resolveRestaurantFilterGroup(String group) {
+        if (group == null || group.isBlank()) {
+            return null;
+        }
+        return switch (group.trim().toUpperCase(Locale.ROOT)) {
+            case "ALL" -> null;
+            case "INCOMING" -> EnumSet.of(OrderStatus.PLACED);
+            case "ACTIVE" -> EnumSet.of(
+                    OrderStatus.PLACED,
+                    OrderStatus.CONFIRMED,
+                    OrderStatus.PREPARING,
+                    OrderStatus.READY_FOR_PICKUP,
+                    OrderStatus.OUT_FOR_DELIVERY
+            );
+            case "COMPLETED" -> EnumSet.of(OrderStatus.DELIVERED);
+            case "REJECTED" -> EnumSet.of(OrderStatus.REJECTED);
+            case "CANCELLED" -> EnumSet.of(OrderStatus.CANCELLED);
+            default -> throw new InvalidRequestException(
+                    "Unsupported order filter group '" + group.trim()
+                            + "'. Allowed values: ALL, INCOMING, ACTIVE, COMPLETED, REJECTED, CANCELLED."
+            );
+        };
+    }
+
+    private static String validateMeaningfulRejectionReason(String rawReason) {
+        if (rawReason == null || rawReason.isBlank()) {
+            throw new InvalidRequestException("A meaningful rejection reason is required.");
+        }
+        String trimmed = rawReason.trim();
+        if (trimmed.length() < MIN_REJECTION_REASON_LENGTH || trimmed.length() > MAX_REJECTION_REASON_LENGTH) {
+            throw new InvalidRequestException(
+                    "Rejection reason must be between " + MIN_REJECTION_REASON_LENGTH
+                            + " and " + MAX_REJECTION_REASON_LENGTH + " characters."
+            );
+        }
+        return trimmed;
     }
 
     public static boolean isTransitionAllowed(OrderStatus current, OrderStatus target) {

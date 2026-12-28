@@ -2,12 +2,15 @@ package com.fooddelivery.service;
 
 import com.fooddelivery.domain.enums.OrderStatus;
 import com.fooddelivery.domain.enums.Role;
+import com.fooddelivery.dto.request.AcceptOrderRequest;
 import com.fooddelivery.dto.request.CancelOrderRequest;
 import com.fooddelivery.dto.request.PlaceOrderRequest;
+import com.fooddelivery.dto.request.RejectOrderRequest;
 import com.fooddelivery.dto.request.UpdateOrderStatusRequest;
 import com.fooddelivery.dto.response.OrderResponse;
 import com.fooddelivery.dto.response.OrderTrackingResponse;
 import com.fooddelivery.dto.response.PagedResponse;
+import com.fooddelivery.dto.response.RestaurantOrderSummaryResponse;
 import java.time.Instant;
 
 /**
@@ -34,7 +37,23 @@ public interface OrderService {
             int size
     );
 
+    PagedResponse<OrderResponse> getRestaurantOrders(
+            String ownerId,
+            String restaurantId,
+            OrderStatus status,
+            String group,
+            String orderNumberPrefix,
+            int page,
+            int size
+    );
+
+    RestaurantOrderSummaryResponse getRestaurantOrderSummary(String ownerId, String restaurantId);
+
     OrderResponse getRestaurantOrderById(String ownerId, String orderId);
+
+    OrderResponse acceptOrder(String ownerId, String orderId, AcceptOrderRequest request);
+
+    OrderResponse rejectOrder(String ownerId, String orderId, RejectOrderRequest request);
 
     OrderResponse updateOrderStatus(String ownerId, String orderId, UpdateOrderStatusRequest request);
 
