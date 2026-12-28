@@ -2,12 +2,16 @@ package com.fooddelivery.exception;
 
 import com.fooddelivery.dto.response.ApiErrorResponse;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.ConstraintViolationException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.convert.ConversionFailedException;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.InvalidDataAccessApiUsageException;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -18,10 +22,14 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
@@ -130,12 +138,7 @@ public class GlobalExceptionHandler {
             Exception exception,
             HttpServletRequest request
     ) {
-        return buildError(
-                HttpStatus.BAD_REQUEST,
-                "Invalid request parameter value.",
-                request.getRequestURI(),
-                null
-        );
+        return buildError(HttpStatus.BAD_REQUEST, "Invalid request parameter value.", request.getRequestURI(), null);
     }
 
     @ExceptionHandler(InvalidDataAccessApiUsageException.class)
@@ -143,12 +146,7 @@ public class GlobalExceptionHandler {
             InvalidDataAccessApiUsageException exception,
             HttpServletRequest request
     ) {
-        return buildError(
-                HttpStatus.BAD_REQUEST,
-                "Invalid query parameter or identifier.",
-                request.getRequestURI(),
-                null
-        );
+        return buildError(HttpStatus.BAD_REQUEST, "Invalid query parameter or identifier.", request.getRequestURI(), null);
     }
 
     @ExceptionHandler(DisabledException.class)
@@ -215,6 +213,106 @@ public class GlobalExceptionHandler {
         return buildError(
                 HttpStatus.BAD_REQUEST,
                 "Malformed JSON request body.",
+                request.getRequestURI(),
+                null
+        );
+    }
+
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<ApiErrorResponse> handleConstraintViolations(
+            ConstraintViolationException exception,
+            HttpServletRequest request
+    ) {
+        Map<String, String> fieldErrors = new LinkedHashMap<>();
+        for (ConstraintViolation<?> violation : exception.getConstraintViolations()) {
+            String pathStr = violation.getPropertyPath() != null ? violation.getPropertyPath().toString() : "parameter";
+            fieldErrors.putIfAbsent(pathStr, violation.getMessage());
+        }
+        return buildError(
+                HttpStatus.BAD_REQUEST,
+                "Request parameter validation failed.",
+                request.getRequestURI(),
+                fieldErrors.isEmpty() ? null : fieldErrors
+        );
+    }
+
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiErrorResponse> handleMissingParam(
+            MissingServletRequestParameterException exception,
+            HttpServletRequest request
+    ) {
+        return buildError(
+                HttpStatus.BAD_REQUEST,
+                "Required request parameter '" + exception.getParameterName() + "' is missing.",
+                request.getRequestURI(),
+                null
+        );
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiErrorResponse> handleMethodNotSupported(
+            HttpRequestMethodNotSupportedException exception,
+            HttpServletRequest request
+    ) {
+        return buildError(
+                HttpStatus.METHOD_NOT_ALLOWED,
+                "HTTP method '" + exception.getMethod() + "' is not supported for this endpoint.",
+                request.getRequestURI(),
+                null
+        );
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiErrorResponse> handleUnsupportedMediaType(
+            HttpMediaTypeNotSupportedException exception,
+            HttpServletRequest request
+    ) {
+        return buildError(
+                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                "Unsupported request Content-Type.",
+                request.getRequestURI(),
+                null
+        );
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiErrorResponse> handlePayloadTooLarge(
+            MaxUploadSizeExceededException exception,
+            HttpServletRequest request
+    ) {
+        return buildError(
+                HttpStatus.PAYLOAD_TOO_LARGE,
+                "Request payload exceeds maximum allowed size.",
+                request.getRequestURI(),
+                null
+        );
+    }
+
+    @ExceptionHandler(DataAccessResourceFailureException.class)
+    public ResponseEntity<ApiErrorResponse> handleDatabaseConnectivityFailure(
+            DataAccessResourceFailureException exception,
+            HttpServletRequest request
+    ) {
+        log.error("Database connectivity error ({}) on path {}",
+                exception.getClass().getSimpleName(), request.getRequestURI());
+        return buildError(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "Database service is temporarily unavailable. Please try again later.",
+                request.getRequestURI(),
+                null
+        );
+    }
+
+    @ExceptionHandler(DataAccessException.class)
+    public ResponseEntity<ApiErrorResponse> handleDatabaseAccessException(
+            DataAccessException exception,
+            HttpServletRequest request
+    ) {
+        log.error("Database operation error ({}) on path {}",
+                exception.getClass().getSimpleName(), request.getRequestURI());
+        return buildError(
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                "A database operation could not be completed.",
                 request.getRequestURI(),
                 null
         );

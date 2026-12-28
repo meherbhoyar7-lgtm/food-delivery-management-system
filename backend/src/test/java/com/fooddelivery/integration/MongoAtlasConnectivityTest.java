@@ -47,6 +47,22 @@ class MongoAtlasConnectivityTest {
         assertThat(openApiResponse.getBody()).contains("/api/auth/register");
         assertThat(openApiResponse.getBody()).contains("/api/auth/login");
         assertThat(openApiResponse.getBody()).contains("/api/users/me");
+        assertThat(openApiResponse.getBody()).contains("/api/restaurants/search");
+        assertThat(openApiResponse.getBody()).contains("/api/food-items/filter");
+        assertThat(openApiResponse.getBody()).contains("/api/cart");
+        assertThat(openApiResponse.getBody()).contains("/api/orders");
+        assertThat(openApiResponse.getBody()).contains("/api/restaurant/orders");
+        assertThat(openApiResponse.getBody()).contains("/api/admin/orders");
+        assertThat(openApiResponse.getBody()).contains("/api/payments/create-order");
+        assertThat(openApiResponse.getBody()).contains("/api/payments/verify");
+        assertThat(openApiResponse.getBody()).contains("/api/payments/webhook");
+        assertThat(openApiResponse.getBody()).contains("/api/admin/payments");
+        assertThat(openApiResponse.getBody()).contains("/api/delivery/profile");
+        assertThat(openApiResponse.getBody()).contains("/api/delivery/assignments");
+        assertThat(openApiResponse.getBody()).contains("/api/admin/delivery-partners");
+        assertThat(openApiResponse.getBody()).contains("/api/admin/delivery-assignments");
+        assertThat(openApiResponse.getBody()).contains("/api/restaurant/delivery-assignments");
+        assertThat(openApiResponse.getBody()).contains("/api/orders/{orderId}/delivery");
         assertThat(openApiResponse.getBody()).contains("bearerAuth");
     }
 }

@@ -26,6 +26,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
     private static final String BEARER_PREFIX = "Bearer ";
+    private static final int MAX_BEARER_TOKEN_LENGTH = 4096;
 
     private final JwtService jwtService;
     private final UserDetailsService userDetailsService;
@@ -48,7 +49,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         String jwt = authHeader.substring(BEARER_PREFIX.length()).trim();
-        if (jwt.isEmpty()) {
+        if (jwt.isEmpty() || jwt.length() > MAX_BEARER_TOKEN_LENGTH) {
+            SecurityContextHolder.clearContext();
             filterChain.doFilter(request, response);
             return;
         }

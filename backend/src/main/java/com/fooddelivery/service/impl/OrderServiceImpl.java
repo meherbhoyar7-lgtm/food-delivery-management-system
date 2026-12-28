@@ -43,6 +43,9 @@ import com.fooddelivery.service.OrderService;
 import com.fooddelivery.service.PaymentService;
 import com.fooddelivery.util.ObjectIdValidator;
 import com.fooddelivery.util.PaginationValidator;
+import com.fooddelivery.event.OrderPlacedEvent;
+import com.fooddelivery.event.OrderStatusChangedEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.security.SecureRandom;
@@ -107,6 +110,7 @@ public class OrderServiceImpl implements OrderService {
     private final ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider;
     private final ObjectProvider<PaymentService> paymentServiceProvider;
     private final ObjectProvider<AdminAuditService> auditServiceProvider;
+    private final ObjectProvider<ApplicationEventPublisher> eventPublisherProvider;
 
     public OrderServiceImpl(
             OrderRepository orderRepository,
@@ -124,6 +128,7 @@ public class OrderServiceImpl implements OrderService {
                 foodItemRepository,
                 pricingProperties,
                 new OrderNumberTrieIndex(),
+                null,
                 null,
                 null,
                 null
@@ -147,6 +152,7 @@ public class OrderServiceImpl implements OrderService {
                 foodItemRepository,
                 pricingProperties,
                 orderNumberTrieIndex,
+                null,
                 null,
                 null,
                 null
@@ -173,6 +179,7 @@ public class OrderServiceImpl implements OrderService {
                 orderNumberTrieIndex,
                 deliveryAssignmentServiceProvider,
                 null,
+                null,
                 null
         );
     }
@@ -198,6 +205,34 @@ public class OrderServiceImpl implements OrderService {
                 orderNumberTrieIndex,
                 deliveryAssignmentServiceProvider,
                 paymentServiceProvider,
+                null,
+                null
+        );
+    }
+
+    public OrderServiceImpl(
+            OrderRepository orderRepository,
+            CartRepository cartRepository,
+            RestaurantRepository restaurantRepository,
+            MenuRepository menuRepository,
+            FoodItemRepository foodItemRepository,
+            OrderPricingProperties pricingProperties,
+            OrderNumberTrieIndex orderNumberTrieIndex,
+            ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider,
+            ObjectProvider<PaymentService> paymentServiceProvider,
+            ObjectProvider<AdminAuditService> auditServiceProvider
+    ) {
+        this(
+                orderRepository,
+                cartRepository,
+                restaurantRepository,
+                menuRepository,
+                foodItemRepository,
+                pricingProperties,
+                orderNumberTrieIndex,
+                deliveryAssignmentServiceProvider,
+                paymentServiceProvider,
+                auditServiceProvider,
                 null
         );
     }
@@ -213,7 +248,8 @@ public class OrderServiceImpl implements OrderService {
             OrderNumberTrieIndex orderNumberTrieIndex,
             ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider,
             ObjectProvider<PaymentService> paymentServiceProvider,
-            ObjectProvider<AdminAuditService> auditServiceProvider
+            ObjectProvider<AdminAuditService> auditServiceProvider,
+            ObjectProvider<ApplicationEventPublisher> eventPublisherProvider
     ) {
         this.orderRepository = orderRepository;
         this.cartRepository = cartRepository;
@@ -225,6 +261,7 @@ public class OrderServiceImpl implements OrderService {
         this.deliveryAssignmentServiceProvider = deliveryAssignmentServiceProvider;
         this.paymentServiceProvider = paymentServiceProvider;
         this.auditServiceProvider = auditServiceProvider;
+        this.eventPublisherProvider = eventPublisherProvider;
     }
 
     @Override
@@ -346,6 +383,7 @@ public class OrderServiceImpl implements OrderService {
         orderNumberTrieIndex.indexOrder(savedOrder.getOrderNumber(), savedOrder.getId());
         log.info("Order created orderNumber={} customerId={} restaurantId={} grandTotal={}",
                 savedOrder.getOrderNumber(), customerId, restaurant.getId(), savedOrder.getGrandTotal());
+        publishOrderPlacedEvent(savedOrder, now);
         return OrderResponse.from(savedOrder);
     }
 
@@ -385,6 +423,7 @@ public class OrderServiceImpl implements OrderService {
                 : "Cancelled by customer";
 
         Instant now = Instant.now();
+        OrderStatus previous = order.getOrderStatus();
         order.applyStatusTransition(OrderStatus.CANCELLED, customerId, Role.CUSTOMER, now, note);
         Order updated = saveOrderWithConflictHandling(order);
         if (deliveryAssignmentServiceProvider != null) {
@@ -392,6 +431,7 @@ public class OrderServiceImpl implements OrderService {
                     svc -> svc.cancelActiveAssignmentForOrder(updated.getId(), customerId, Role.CUSTOMER, note)
             );
         }
+        publishOrderStatusChangedEvent(updated, previous, OrderStatus.CANCELLED, customerId, Role.CUSTOMER, note, now);
         return OrderResponse.from(updated);
     }
 
@@ -535,6 +575,7 @@ public class OrderServiceImpl implements OrderService {
         Instant now = Instant.now();
         order.applyStatusTransition(OrderStatus.CONFIRMED, ownerId, Role.RESTAURANT, now, note);
         Order updated = saveOrderWithConflictHandling(order);
+        publishOrderStatusChangedEvent(updated, currentStatus, OrderStatus.CONFIRMED, ownerId, Role.RESTAURANT, note, now);
         return OrderResponse.from(updated);
     }
 
@@ -569,6 +610,7 @@ public class OrderServiceImpl implements OrderService {
             );
         }
 
+        OrderStatus previousStatus = freshOrder.getOrderStatus();
         Instant now = Instant.now();
         freshOrder.applyStatusTransition(OrderStatus.REJECTED, ownerId, Role.RESTAURANT, now, reason);
         Order updated = saveOrderWithConflictHandling(freshOrder);
@@ -578,6 +620,7 @@ public class OrderServiceImpl implements OrderService {
                     svc -> svc.cancelActiveAssignmentForOrder(updated.getId(), ownerId, Role.RESTAURANT, reason)
             );
         }
+        publishOrderStatusChangedEvent(updated, previousStatus, OrderStatus.REJECTED, ownerId, Role.RESTAURANT, reason, now);
         return OrderResponse.from(updated);
     }
 
@@ -627,6 +670,7 @@ public class OrderServiceImpl implements OrderService {
         if (deliveryAssignmentServiceProvider != null && targetStatus == OrderStatus.READY_FOR_PICKUP) {
             deliveryAssignmentServiceProvider.ifAvailable(svc -> svc.tryAutoAssignOnOrderReady(updated));
         }
+        publishOrderStatusChangedEvent(updated, currentStatus, targetStatus, ownerId, Role.RESTAURANT, note, now);
         return OrderResponse.from(updated);
     }
 
@@ -647,8 +691,10 @@ public class OrderServiceImpl implements OrderService {
                     "Invalid order status transition from " + order.getOrderStatus() + " to " + targetStatus + "."
             );
         }
+        OrderStatus previousStatus = order.getOrderStatus();
         order.applyStatusTransition(targetStatus, changedByUserId, changedByRole, timestamp, note);
         Order updated = saveOrderWithConflictHandling(order);
+        publishOrderStatusChangedEvent(updated, previousStatus, targetStatus, changedByUserId, changedByRole, note, timestamp);
         return OrderResponse.from(updated);
     }
 
@@ -833,6 +879,7 @@ public class OrderServiceImpl implements OrderService {
             );
         }
 
+        OrderStatus previousStatus = freshOrder.getOrderStatus();
         Instant now = Instant.now();
         freshOrder.applyStatusTransition(
                 targetStatus,
@@ -852,6 +899,9 @@ public class OrderServiceImpl implements OrderService {
                 );
             }
         }
+        publishOrderStatusChangedEvent(
+                updated, previousStatus, targetStatus, adminUserId, Role.ADMIN, "[ADMIN OVERRIDE] " + trimmedReason, now
+        );
         return OrderResponse.from(updated);
     }
 
@@ -870,6 +920,49 @@ public class OrderServiceImpl implements OrderService {
         auditServiceProvider.ifAvailable(audit -> audit.recordAction(
                 adminUserId, actionType, targetEntity, targetEntityId, success, summary, metadata
         ));
+    }
+
+    private void publishOrderPlacedEvent(Order order, Instant occurredAt) {
+        if (eventPublisherProvider == null || order == null) {
+            return;
+        }
+        eventPublisherProvider.ifAvailable(pub -> pub.publishEvent(new OrderPlacedEvent(
+                order.getId(),
+                order.getOrderNumber(),
+                order.getCustomerId(),
+                order.getRestaurantId(),
+                order.getRestaurantName(),
+                order.getGrandTotal(),
+                order.getCurrency(),
+                occurredAt
+        )));
+    }
+
+    private void publishOrderStatusChangedEvent(
+            Order order,
+            OrderStatus previousStatus,
+            OrderStatus newStatus,
+            String actorUserId,
+            Role actorRole,
+            String note,
+            Instant occurredAt
+    ) {
+        if (eventPublisherProvider == null || order == null) {
+            return;
+        }
+        eventPublisherProvider.ifAvailable(pub -> pub.publishEvent(new OrderStatusChangedEvent(
+                order.getId(),
+                order.getOrderNumber(),
+                order.getCustomerId(),
+                order.getRestaurantId(),
+                order.getRestaurantName(),
+                previousStatus,
+                newStatus,
+                actorUserId,
+                actorRole,
+                note,
+                occurredAt
+        )));
     }
 
     private Order requireCustomerOwnedOrder(String customerId, String orderId) {

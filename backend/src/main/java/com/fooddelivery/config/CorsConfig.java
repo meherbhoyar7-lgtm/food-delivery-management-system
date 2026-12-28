@@ -26,7 +26,18 @@ public class CorsConfig implements WebMvcConfigurer {
         registry.addMapping("/api/**")
                 .allowedOrigins(allowedOrigins)
                 .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
-                .allowedHeaders("*")
-                .allowCredentials(true);
+                .allowedHeaders(
+                        "Authorization",
+                        "Content-Type",
+                        "Idempotency-Key",
+                        "Accept",
+                        "Origin",
+                        "X-Requested-With",
+                        "X-Razorpay-Signature",
+                        "X-Razorpay-Event-Id"
+                )
+                .exposedHeaders("Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining")
+                .allowCredentials(true)
+                .maxAge(3600L);
     }
 }

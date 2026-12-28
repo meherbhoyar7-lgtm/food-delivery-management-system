@@ -9,6 +9,7 @@ import io.jsonwebtoken.security.Keys;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import java.util.UUID;
 import javax.crypto.SecretKey;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -22,6 +23,7 @@ import org.springframework.stereotype.Service;
 public class JjwtServiceImpl implements JwtService {
 
     private static final int MIN_HMAC_BYTES = 32;
+    private static final int MAX_JWT_TOKEN_LENGTH = 4096;
 
     private final SecretKey signingKey;
     private final long expirationMs;
@@ -63,6 +65,7 @@ public class JjwtServiceImpl implements JwtService {
         Instant expiresAt = now.plusMillis(expirationMs);
 
         return Jwts.builder()
+                .id(UUID.randomUUID().toString())
                 .subject(principal.getUsername())
                 .claim("uid", principal.getId())
                 .claim("role", principal.getRole().name())
@@ -84,17 +87,29 @@ public class JjwtServiceImpl implements JwtService {
 
     @Override
     public boolean isTokenValid(String token, UserDetails userDetails) {
-        if (token == null || token.isBlank() || userDetails == null || !userDetails.isEnabled()) {
+        if (token == null || token.isBlank() || token.length() > MAX_JWT_TOKEN_LENGTH
+                || userDetails == null || !userDetails.isEnabled()) {
             return false;
         }
         try {
             Claims claims = extractAllClaims(token);
             String subject = claims.getSubject();
             Date expiration = claims.getExpiration();
-            return subject != null
-                    && subject.equalsIgnoreCase(userDetails.getUsername())
-                    && expiration != null
-                    && expiration.after(new Date());
+            if (subject == null || !subject.equalsIgnoreCase(userDetails.getUsername())
+                    || expiration == null || !expiration.after(new Date())) {
+                return false;
+            }
+            if (userDetails instanceof UserPrincipal principal) {
+                String tokenUid = claims.get("uid", String.class);
+                if (tokenUid != null && principal.getId() != null && !tokenUid.equals(principal.getId())) {
+                    return false;
+                }
+                String tokenRole = claims.get("role", String.class);
+                if (tokenRole != null && (principal.getRole() == null || !tokenRole.equals(principal.getRole().name()))) {
+                    return false;
+                }
+            }
+            return true;
         } catch (JwtException | IllegalArgumentException ex) {
             return false;
         }

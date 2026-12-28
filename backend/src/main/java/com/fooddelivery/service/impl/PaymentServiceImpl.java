@@ -2,7 +2,10 @@ package com.fooddelivery.service.impl;
 
 import com.fooddelivery.domain.enums.AdminAuditActionType;
 import com.fooddelivery.domain.enums.PaymentLifecycleStatus;
+import com.fooddelivery.domain.enums.PaymentNotificationEventType;
 import com.fooddelivery.domain.enums.RefundStatus;
+import com.fooddelivery.event.PaymentLifecycleNotificationEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import com.fooddelivery.domain.model.Order;
 import com.fooddelivery.domain.model.Payment;
 import com.fooddelivery.domain.model.RefundRecord;
@@ -75,6 +78,7 @@ public class PaymentServiceImpl implements PaymentService {
     private final WebhookEventRepository webhookEventRepository;
     private final RazorpayGatewayClient gatewayClient;
     private final ObjectProvider<AdminAuditService> auditServiceProvider;
+    private final ObjectProvider<ApplicationEventPublisher> eventPublisherProvider;
 
     public PaymentServiceImpl(
             PaymentRepository paymentRepository,
@@ -82,7 +86,17 @@ public class PaymentServiceImpl implements PaymentService {
             WebhookEventRepository webhookEventRepository,
             RazorpayGatewayClient gatewayClient
     ) {
-        this(paymentRepository, orderRepository, webhookEventRepository, gatewayClient, null);
+        this(paymentRepository, orderRepository, webhookEventRepository, gatewayClient, null, null);
+    }
+
+    public PaymentServiceImpl(
+            PaymentRepository paymentRepository,
+            OrderRepository orderRepository,
+            WebhookEventRepository webhookEventRepository,
+            RazorpayGatewayClient gatewayClient,
+            ObjectProvider<AdminAuditService> auditServiceProvider
+    ) {
+        this(paymentRepository, orderRepository, webhookEventRepository, gatewayClient, auditServiceProvider, null);
     }
 
     @Autowired
@@ -91,13 +105,15 @@ public class PaymentServiceImpl implements PaymentService {
             OrderRepository orderRepository,
             WebhookEventRepository webhookEventRepository,
             RazorpayGatewayClient gatewayClient,
-            ObjectProvider<AdminAuditService> auditServiceProvider
+            ObjectProvider<AdminAuditService> auditServiceProvider,
+            ObjectProvider<ApplicationEventPublisher> eventPublisherProvider
     ) {
         this.paymentRepository = paymentRepository;
         this.orderRepository = orderRepository;
         this.webhookEventRepository = webhookEventRepository;
         this.gatewayClient = gatewayClient;
         this.auditServiceProvider = auditServiceProvider;
+        this.eventPublisherProvider = eventPublisherProvider;
     }
 
     @Override
@@ -236,6 +252,13 @@ public class PaymentServiceImpl implements PaymentService {
                     now
             );
             synchronizeOrderCaptureIfNeeded(orderRepository.findById(order.getId()).orElse(order), updatedPayment);
+            publishPaymentEvent(
+                    PaymentNotificationEventType.PAYMENT_CAPTURED,
+                    updatedPayment,
+                    null,
+                    "verify:" + rzpPaymentId,
+                    now
+            );
             log.info("Verified and captured payment paymentRef={} orderId={} razorpayPaymentId={}",
                     updatedPayment.getPaymentReference(), order.getId(), rzpPaymentId);
             return PaymentResponse.from(updatedPayment);
@@ -251,6 +274,13 @@ public class PaymentServiceImpl implements PaymentService {
             payment.markFailed(rzpPaymentId, details.method(), details.errorCode(), details.errorDescription());
             Payment failedPayment = savePaymentResilient(payment);
             synchronizeOrderFailure(order, failedPayment, now);
+            publishPaymentEvent(
+                    PaymentNotificationEventType.PAYMENT_FAILED,
+                    failedPayment,
+                    failedPayment.getFailureDescription(),
+                    "verify-fail:" + rzpPaymentId,
+                    now
+            );
             throw new ResourceConflictException("Payment failed at gateway and could not be verified as paid.");
         }
 
@@ -512,6 +542,17 @@ public class PaymentServiceImpl implements PaymentService {
         Payment updatedPayment = savePaymentResilient(payment);
         syncOrderRefundSummary(order, updatedPayment, now);
 
+        PaymentNotificationEventType refundEvent = mappedStatus == RefundStatus.PROCESSED
+                ? PaymentNotificationEventType.REFUND_PROCESSED
+                : PaymentNotificationEventType.REFUND_INITIATED;
+        publishPaymentEvent(
+                refundEvent,
+                updatedPayment,
+                reason,
+                refundReference,
+                now
+        );
+
         log.info("Refund initiated paymentRef={} refundRef={} razorpayRefundId={} amountPaise={} status={}",
                 updatedPayment.getPaymentReference(), refundReference,
                 gatewayRefund.razorpayRefundId(), requestedPaise, updatedPayment.getStatus());
@@ -665,6 +706,15 @@ public class PaymentServiceImpl implements PaymentService {
         );
         orderRepository.findById(captured.getOrderId())
                 .ifPresent(order -> synchronizeOrderCaptureIfNeeded(order, captured));
+        if (!wasAlreadySettled) {
+            publishPaymentEvent(
+                    PaymentNotificationEventType.PAYMENT_CAPTURED,
+                    captured,
+                    null,
+                    "wh:" + ids.razorpayPaymentId,
+                    now
+            );
+        }
     }
 
     private void handleWebhookPaymentFailed(JSONObject payloadObj, WebhookIdentifiers ids, Instant now) {
@@ -692,6 +742,13 @@ public class PaymentServiceImpl implements PaymentService {
                 Payment saved = paymentRepository.save(fresh);
                 orderRepository.findById(saved.getOrderId())
                         .ifPresent(order -> synchronizeOrderFailure(order, saved, now));
+                publishPaymentEvent(
+                        PaymentNotificationEventType.PAYMENT_FAILED,
+                        saved,
+                        saved.getFailureDescription(),
+                        "wh-fail:" + ids.razorpayPaymentId,
+                        now
+                );
                 return;
             } catch (OptimisticLockingFailureException ex) {
                 if (attempt == OPTIMISTIC_RETRY_LIMIT - 1) {
@@ -755,6 +812,23 @@ public class PaymentServiceImpl implements PaymentService {
                 Payment saved = paymentRepository.save(fresh);
                 orderRepository.findById(saved.getOrderId())
                         .ifPresent(order -> syncOrderRefundSummary(order, saved, now));
+                if (effectiveStatus == RefundStatus.PROCESSED) {
+                    publishPaymentEvent(
+                            PaymentNotificationEventType.REFUND_PROCESSED,
+                            saved,
+                            null,
+                            "wh-ref:" + refundId,
+                            now
+                    );
+                } else if (effectiveStatus == RefundStatus.FAILED) {
+                    publishPaymentEvent(
+                            PaymentNotificationEventType.REFUND_FAILED,
+                            saved,
+                            failureDesc,
+                            "wh-ref-fail:" + refundId,
+                            now
+                    );
+                }
                 return;
             } catch (OptimisticLockingFailureException ex) {
                 if (attempt == OPTIMISTIC_RETRY_LIMIT - 1) {
@@ -991,6 +1065,32 @@ public class PaymentServiceImpl implements PaymentService {
             sb.append(REF_ALPHABET.charAt(SECURE_RANDOM.nextInt(REF_ALPHABET.length())));
         }
         return sb.toString();
+    }
+
+    private void publishPaymentEvent(
+            PaymentNotificationEventType eventType,
+            Payment payment,
+            String failureReason,
+            String dedupSuffix,
+            Instant occurredAt
+    ) {
+        if (eventPublisherProvider == null || payment == null) {
+            return;
+        }
+        eventPublisherProvider.ifAvailable(pub -> pub.publishEvent(new PaymentLifecycleNotificationEvent(
+                eventType,
+                payment.getId(),
+                payment.getPaymentReference(),
+                payment.getOrderId(),
+                payment.getOrderNumber(),
+                payment.getCustomerId(),
+                payment.getAmount(),
+                payment.getRefundedAmount(),
+                payment.getCurrency(),
+                failureReason,
+                dedupSuffix,
+                occurredAt
+        )));
     }
 
     private record WebhookIdentifiers(String razorpayOrderId, String razorpayPaymentId, String razorpayRefundId) {

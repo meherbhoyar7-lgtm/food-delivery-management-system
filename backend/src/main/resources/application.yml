@@ -1,9 +1,14 @@
 server:
   port: ${SERVER_PORT:8080}
+  tomcat:
+    connection-timeout: ${SERVER_CONNECTION_TIMEOUT:10s}
 
 spring:
   application:
     name: food-delivery-backend
+  mvc:
+    async:
+      request-timeout: ${MVC_REQUEST_TIMEOUT:30s}
   data:
     mongodb:
       uri: ${MONGODB_URI}
@@ -43,6 +48,24 @@ app:
     auto-assign-on-ready: ${APP_DELIVERY_AUTO_ASSIGN_ON_READY:true}
     scheduler-enabled: ${APP_DELIVERY_SCHEDULER_ENABLED:false}
     retry-delay-ms: ${APP_DELIVERY_RETRY_DELAY_MS:60000}
+  mongodb:
+    connect-timeout-ms: ${MONGODB_CONNECT_TIMEOUT_MS:10000}
+    read-timeout-ms: ${MONGODB_READ_TIMEOUT_MS:15000}
+    server-selection-timeout-ms: ${MONGODB_SERVER_SELECTION_TIMEOUT_MS:10000}
+  rate-limit:
+    enabled: ${APP_RATE_LIMIT_ENABLED:true}
+    trust-proxy-headers: ${APP_RATE_LIMIT_TRUST_PROXY:false}
+    window-seconds: ${APP_RATE_LIMIT_WINDOW_SECONDS:60}
+    auth-max-requests: ${APP_RATE_LIMIT_AUTH_MAX:30}
+    checkout-payment-max-requests: ${APP_RATE_LIMIT_CHECKOUT_MAX:40}
+    webhook-max-requests: ${APP_RATE_LIMIT_WEBHOOK_MAX:240}
+    general-max-requests: ${APP_RATE_LIMIT_GENERAL_MAX:300}
+    max-tracked-buckets: ${APP_RATE_LIMIT_MAX_BUCKETS:10000}
+  notifications:
+    email:
+      enabled: ${APP_EMAIL_NOTIFICATIONS_ENABLED:false}
+      provider: ${APP_EMAIL_PROVIDER:disabled}
+      from-address: ${APP_EMAIL_FROM:no-reply@craveroute.local}
 
 management:
   endpoints:
