@@ -38,6 +38,11 @@ app:
     test-mode-only: ${RAZORPAY_TEST_MODE_ONLY:true}
     max-retry-attempts: ${RAZORPAY_MAX_RETRY_ATTEMPTS:3}
     retry-delay-ms: ${RAZORPAY_RETRY_DELAY_MS:250}
+  delivery:
+    require-prepayment: ${APP_DELIVERY_REQUIRE_PREPAYMENT:false}
+    auto-assign-on-ready: ${APP_DELIVERY_AUTO_ASSIGN_ON_READY:true}
+    scheduler-enabled: ${APP_DELIVERY_SCHEDULER_ENABLED:false}
+    retry-delay-ms: ${APP_DELIVERY_RETRY_DELAY_MS:60000}
 
 management:
   endpoints:

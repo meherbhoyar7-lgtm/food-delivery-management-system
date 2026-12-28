@@ -28,6 +28,7 @@ import com.fooddelivery.repository.FoodItemRepository;
 import com.fooddelivery.repository.MenuRepository;
 import com.fooddelivery.repository.OrderRepository;
 import com.fooddelivery.repository.RestaurantRepository;
+import com.fooddelivery.service.DeliveryAssignmentService;
 import com.fooddelivery.service.OrderService;
 import com.fooddelivery.util.ObjectIdValidator;
 import com.fooddelivery.util.PaginationValidator;
@@ -45,6 +46,7 @@ import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -83,6 +85,7 @@ public class OrderServiceImpl implements OrderService {
     private final FoodItemRepository foodItemRepository;
     private final OrderPricingProperties pricingProperties;
     private final OrderNumberTrieIndex orderNumberTrieIndex;
+    private final ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider;
 
     public OrderServiceImpl(
             OrderRepository orderRepository,
@@ -99,7 +102,29 @@ public class OrderServiceImpl implements OrderService {
                 menuRepository,
                 foodItemRepository,
                 pricingProperties,
-                new OrderNumberTrieIndex()
+                new OrderNumberTrieIndex(),
+                null
+        );
+    }
+
+    public OrderServiceImpl(
+            OrderRepository orderRepository,
+            CartRepository cartRepository,
+            RestaurantRepository restaurantRepository,
+            MenuRepository menuRepository,
+            FoodItemRepository foodItemRepository,
+            OrderPricingProperties pricingProperties,
+            OrderNumberTrieIndex orderNumberTrieIndex
+    ) {
+        this(
+                orderRepository,
+                cartRepository,
+                restaurantRepository,
+                menuRepository,
+                foodItemRepository,
+                pricingProperties,
+                orderNumberTrieIndex,
+                null
         );
     }
 
@@ -111,7 +136,8 @@ public class OrderServiceImpl implements OrderService {
             MenuRepository menuRepository,
             FoodItemRepository foodItemRepository,
             OrderPricingProperties pricingProperties,
-            OrderNumberTrieIndex orderNumberTrieIndex
+            OrderNumberTrieIndex orderNumberTrieIndex,
+            ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider
     ) {
         this.orderRepository = orderRepository;
         this.cartRepository = cartRepository;
@@ -120,6 +146,7 @@ public class OrderServiceImpl implements OrderService {
         this.foodItemRepository = foodItemRepository;
         this.pricingProperties = pricingProperties;
         this.orderNumberTrieIndex = orderNumberTrieIndex;
+        this.deliveryAssignmentServiceProvider = deliveryAssignmentServiceProvider;
     }
 
     @Override
@@ -280,6 +307,11 @@ public class OrderServiceImpl implements OrderService {
 
         order.applyStatusTransition(OrderStatus.CANCELLED, customerId, Role.CUSTOMER, Instant.now(), note);
         Order updated = saveOrderWithConflictHandling(order);
+        if (deliveryAssignmentServiceProvider != null) {
+            deliveryAssignmentServiceProvider.ifAvailable(
+                    svc -> svc.cancelActiveAssignmentForOrder(updated.getId(), customerId, Role.CUSTOMER, note)
+            );
+        }
         return OrderResponse.from(updated);
     }
 
@@ -357,6 +389,9 @@ public class OrderServiceImpl implements OrderService {
 
         order.applyStatusTransition(targetStatus, ownerId, Role.RESTAURANT, Instant.now(), note);
         Order updated = saveOrderWithConflictHandling(order);
+        if (deliveryAssignmentServiceProvider != null && targetStatus == OrderStatus.READY_FOR_PICKUP) {
+            deliveryAssignmentServiceProvider.ifAvailable(svc -> svc.tryAutoAssignOnOrderReady(updated));
+        }
         return OrderResponse.from(updated);
     }
 
