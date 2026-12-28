@@ -25,6 +25,11 @@ app:
     location:
       enabled: ${APP_MIGRATION_LOCATION_ENABLED:false}
       exit-after-run: ${APP_MIGRATION_LOCATION_EXIT_AFTER_RUN:false}
+  order:
+    currency: ${APP_ORDER_CURRENCY:INR}
+    delivery-fee: ${APP_ORDER_DELIVERY_FEE:40.00}
+    free-delivery-threshold: ${APP_ORDER_FREE_DELIVERY_THRESHOLD:499.00}
+    tax-rate: ${APP_ORDER_TAX_RATE:0.05}
 
 management:
   endpoints:
