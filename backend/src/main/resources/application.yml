@@ -16,6 +16,15 @@ app:
   jwt:
     secret: ${JWT_SECRET}
     expiration: ${JWT_EXPIRATION:86400000}
+  seed:
+    enabled: ${APP_SEED_ENABLED:false}
+    exit-after-run: ${APP_SEED_EXIT_AFTER_RUN:false}
+    refresh-existing: ${APP_SEED_REFRESH_EXISTING:false}
+    demo-password: ${APP_SEED_DEMO_PASSWORD:}
+  migration:
+    location:
+      enabled: ${APP_MIGRATION_LOCATION_ENABLED:false}
+      exit-after-run: ${APP_MIGRATION_LOCATION_EXIT_AFTER_RUN:false}
 
 management:
   endpoints:
