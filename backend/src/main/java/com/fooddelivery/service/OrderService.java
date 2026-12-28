@@ -3,10 +3,12 @@ package com.fooddelivery.service;
 import com.fooddelivery.domain.enums.OrderStatus;
 import com.fooddelivery.domain.enums.Role;
 import com.fooddelivery.dto.request.AcceptOrderRequest;
+import com.fooddelivery.dto.request.AdminOrderOverrideRequest;
 import com.fooddelivery.dto.request.CancelOrderRequest;
 import com.fooddelivery.dto.request.PlaceOrderRequest;
 import com.fooddelivery.dto.request.RejectOrderRequest;
 import com.fooddelivery.dto.request.UpdateOrderStatusRequest;
+import com.fooddelivery.dto.response.AdminOrderDetailResponse;
 import com.fooddelivery.dto.response.OrderResponse;
 import com.fooddelivery.dto.response.OrderTrackingResponse;
 import com.fooddelivery.dto.response.PagedResponse;
@@ -75,5 +77,24 @@ public interface OrderService {
             int size
     );
 
+    PagedResponse<OrderResponse> getAdminOrders(
+            OrderStatus status,
+            String restaurantId,
+            String customerId,
+            String orderQuery,
+            Instant from,
+            Instant to,
+            int page,
+            int size
+    );
+
     OrderResponse getAdminOrderById(String orderId);
+
+    AdminOrderDetailResponse getAdminOrderDetailOverview(String orderId);
+
+    OrderResponse overrideAdminOrderStatus(
+            String adminUserId,
+            String orderId,
+            AdminOrderOverrideRequest request
+    );
 }

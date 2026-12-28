@@ -1,6 +1,7 @@
 package com.fooddelivery.controller;
 
 import com.fooddelivery.config.OpenApiConfig;
+import com.fooddelivery.domain.enums.AdminAuditActionType;
 import com.fooddelivery.domain.enums.DeliveryAssignmentStatus;
 import com.fooddelivery.domain.enums.DeliveryAvailabilityStatus;
 import com.fooddelivery.domain.enums.DeliveryPartnerProfileStatus;
@@ -12,6 +13,7 @@ import com.fooddelivery.dto.response.DeliveryAssignmentResponse;
 import com.fooddelivery.dto.response.DeliveryPartnerResponse;
 import com.fooddelivery.dto.response.PagedResponse;
 import com.fooddelivery.security.UserPrincipal;
+import com.fooddelivery.service.AdminAuditService;
 import com.fooddelivery.service.DeliveryAssignmentService;
 import com.fooddelivery.service.DeliveryPartnerService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -23,7 +25,9 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -50,14 +54,24 @@ public class AdminDeliveryController {
 
     private final DeliveryPartnerService deliveryPartnerService;
     private final DeliveryAssignmentService deliveryAssignmentService;
+    private final ObjectProvider<AdminAuditService> auditServiceProvider;
 
-    @Autowired
     public AdminDeliveryController(
             DeliveryPartnerService deliveryPartnerService,
             DeliveryAssignmentService deliveryAssignmentService
     ) {
+        this(deliveryPartnerService, deliveryAssignmentService, null);
+    }
+
+    @Autowired
+    public AdminDeliveryController(
+            DeliveryPartnerService deliveryPartnerService,
+            DeliveryAssignmentService deliveryAssignmentService,
+            ObjectProvider<AdminAuditService> auditServiceProvider
+    ) {
         this.deliveryPartnerService = deliveryPartnerService;
         this.deliveryAssignmentService = deliveryAssignmentService;
+        this.auditServiceProvider = auditServiceProvider;
     }
 
     @GetMapping("/delivery-partners")
@@ -117,10 +131,57 @@ public class AdminDeliveryController {
                     content = @Content(schema = @Schema(implementation = ApiErrorResponse.class)))
     })
     public ResponseEntity<DeliveryPartnerResponse> updatePartnerStatus(
+            @AuthenticationPrincipal UserPrincipal principal,
             @Parameter(description = "MongoDB ObjectId of the delivery partner profile") @PathVariable String partnerId,
             @Valid @RequestBody UpdateDeliveryPartnerStatusRequest request
     ) {
-        return ResponseEntity.ok(deliveryPartnerService.updatePartnerProfileStatus(partnerId, request));
+        String adminUserId = principal != null ? principal.getId() : "SYSTEM";
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("targetProfileStatus", request.profileStatus().name());
+        if (request.reason() != null && !request.reason().isBlank()) {
+            metadata.put("reason", request.reason().trim());
+        }
+        try {
+            DeliveryPartnerResponse updated = deliveryPartnerService.updatePartnerProfileStatus(partnerId, request);
+            recordPartnerStatusAudit(
+                    adminUserId,
+                    partnerId,
+                    true,
+                    "Updated delivery partner profile status to " + updated.profileStatus(),
+                    metadata
+            );
+            return ResponseEntity.ok(updated);
+        } catch (RuntimeException ex) {
+            recordPartnerStatusAudit(
+                    adminUserId,
+                    partnerId,
+                    false,
+                    "Failed updating delivery partner status: " + ex.getMessage(),
+                    metadata
+            );
+            throw ex;
+        }
+    }
+
+    private void recordPartnerStatusAudit(
+            String adminUserId,
+            String partnerId,
+            boolean success,
+            String summary,
+            Map<String, String> metadata
+    ) {
+        if (auditServiceProvider == null) {
+            return;
+        }
+        auditServiceProvider.ifAvailable(audit -> audit.recordAction(
+                adminUserId,
+                AdminAuditActionType.DELIVERY_PARTNER_STATUS_UPDATED,
+                "DELIVERY_PARTNER",
+                partnerId,
+                success,
+                summary,
+                metadata
+        ));
     }
 
     @PostMapping("/delivery-assignments")

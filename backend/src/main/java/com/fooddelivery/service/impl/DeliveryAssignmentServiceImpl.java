@@ -1,6 +1,7 @@
 package com.fooddelivery.service.impl;
 
 import com.fooddelivery.config.DeliveryProperties;
+import com.fooddelivery.domain.enums.AdminAuditActionType;
 import com.fooddelivery.domain.enums.DeliveryAssignmentStatus;
 import com.fooddelivery.domain.enums.DeliveryAvailabilityStatus;
 import com.fooddelivery.domain.enums.DeliveryEventType;
@@ -30,16 +31,20 @@ import com.fooddelivery.repository.DeliveryPartnerRepository;
 import com.fooddelivery.repository.OrderRepository;
 import com.fooddelivery.repository.RestaurantRepository;
 import com.fooddelivery.repository.UserRepository;
+import com.fooddelivery.service.AdminAuditService;
 import com.fooddelivery.service.DeliveryAssignmentService;
 import com.fooddelivery.service.OrderService;
 import com.fooddelivery.util.ObjectIdValidator;
 import com.fooddelivery.util.PaginationValidator;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
@@ -67,8 +72,8 @@ public class DeliveryAssignmentServiceImpl implements DeliveryAssignmentService 
     private final OrderService orderService;
     private final DeliveryProperties deliveryProperties;
     private final ApplicationEventPublisher eventPublisher;
+    private final ObjectProvider<AdminAuditService> auditServiceProvider;
 
-    @Autowired
     public DeliveryAssignmentServiceImpl(
             DeliveryAssignmentRepository assignmentRepository,
             DeliveryPartnerRepository partnerRepository,
@@ -79,6 +84,31 @@ public class DeliveryAssignmentServiceImpl implements DeliveryAssignmentService 
             DeliveryProperties deliveryProperties,
             ApplicationEventPublisher eventPublisher
     ) {
+        this(
+                assignmentRepository,
+                partnerRepository,
+                orderRepository,
+                restaurantRepository,
+                userRepository,
+                orderService,
+                deliveryProperties,
+                eventPublisher,
+                null
+        );
+    }
+
+    @Autowired
+    public DeliveryAssignmentServiceImpl(
+            DeliveryAssignmentRepository assignmentRepository,
+            DeliveryPartnerRepository partnerRepository,
+            OrderRepository orderRepository,
+            RestaurantRepository restaurantRepository,
+            UserRepository userRepository,
+            OrderService orderService,
+            DeliveryProperties deliveryProperties,
+            ApplicationEventPublisher eventPublisher,
+            ObjectProvider<AdminAuditService> auditServiceProvider
+    ) {
         this.assignmentRepository = assignmentRepository;
         this.partnerRepository = partnerRepository;
         this.orderRepository = orderRepository;
@@ -87,6 +117,7 @@ public class DeliveryAssignmentServiceImpl implements DeliveryAssignmentService 
         this.orderService = orderService;
         this.deliveryProperties = deliveryProperties;
         this.eventPublisher = eventPublisher;
+        this.auditServiceProvider = auditServiceProvider;
     }
 
     @Override
@@ -179,7 +210,38 @@ public class DeliveryAssignmentServiceImpl implements DeliveryAssignmentService 
 
     @Override
     public DeliveryAssignmentResponse assignByAdmin(String adminUserId, ManualDeliveryAssignmentRequest request) {
-        return performAssignByAdmin(adminUserId, request);
+        String targetOrderId = request != null && request.orderId() != null ? request.orderId().trim() : "";
+        Map<String, String> auditMeta = new LinkedHashMap<>();
+        auditMeta.put("orderId", targetOrderId);
+        if (request != null && request.partnerId() != null && !request.partnerId().isBlank()) {
+            auditMeta.put("requestedPartnerId", request.partnerId().trim());
+        }
+        try {
+            DeliveryAssignmentResponse response = performAssignByAdmin(adminUserId, request);
+            auditMeta.put("assignmentId", response.id());
+            auditMeta.put("assignedPartnerId", response.deliveryPartnerId() != null ? response.deliveryPartnerId() : "");
+            recordAudit(
+                    adminUserId,
+                    AdminAuditActionType.DELIVERY_PARTNER_ASSIGNED,
+                    "ORDER",
+                    response.orderId(),
+                    true,
+                    "Assigned delivery partner " + response.deliveryPartnerId() + " to order " + response.orderNumber(),
+                    auditMeta
+            );
+            return response;
+        } catch (RuntimeException ex) {
+            recordAudit(
+                    adminUserId,
+                    AdminAuditActionType.DELIVERY_PARTNER_ASSIGNED,
+                    "ORDER",
+                    targetOrderId.isBlank() ? null : targetOrderId,
+                    false,
+                    "Manual delivery assignment failed: " + ex.getMessage(),
+                    auditMeta
+            );
+            throw ex;
+        }
     }
 
     private DeliveryAssignmentResponse performAssignByAdmin(String adminUserId, ManualDeliveryAssignmentRequest request) {
@@ -236,7 +298,38 @@ public class DeliveryAssignmentServiceImpl implements DeliveryAssignmentService 
             String assignmentId,
             ReassignDeliveryRequest request
     ) {
-        return performReassignByAdmin(adminUserId, assignmentId, request);
+        String trimmedAssignmentId = assignmentId != null ? assignmentId.trim() : "";
+        Map<String, String> auditMeta = new LinkedHashMap<>();
+        auditMeta.put("assignmentId", trimmedAssignmentId);
+        if (request != null && request.newPartnerId() != null && !request.newPartnerId().isBlank()) {
+            auditMeta.put("requestedNewPartnerId", request.newPartnerId().trim());
+        }
+        try {
+            DeliveryAssignmentResponse response = performReassignByAdmin(adminUserId, assignmentId, request);
+            auditMeta.put("orderId", response.orderId());
+            auditMeta.put("assignedPartnerId", response.deliveryPartnerId() != null ? response.deliveryPartnerId() : "");
+            recordAudit(
+                    adminUserId,
+                    AdminAuditActionType.DELIVERY_PARTNER_REASSIGNED,
+                    "DELIVERY_ASSIGNMENT",
+                    response.id(),
+                    true,
+                    "Reassigned order " + response.orderNumber() + " to delivery partner " + response.deliveryPartnerId(),
+                    auditMeta
+            );
+            return response;
+        } catch (RuntimeException ex) {
+            recordAudit(
+                    adminUserId,
+                    AdminAuditActionType.DELIVERY_PARTNER_REASSIGNED,
+                    "DELIVERY_ASSIGNMENT",
+                    trimmedAssignmentId.isBlank() ? null : trimmedAssignmentId,
+                    false,
+                    "Delivery reassignment failed: " + ex.getMessage(),
+                    auditMeta
+            );
+            throw ex;
+        }
     }
 
     private DeliveryAssignmentResponse performReassignByAdmin(
@@ -593,6 +686,23 @@ public class DeliveryAssignmentServiceImpl implements DeliveryAssignmentService 
         ObjectIdValidator.validate(partnerId, "delivery partner");
         return partnerRepository.findById(partnerId.trim())
                 .orElseThrow(() -> new ResourceNotFoundException("Delivery partner not found."));
+    }
+
+    private void recordAudit(
+            String adminUserId,
+            AdminAuditActionType actionType,
+            String targetEntity,
+            String targetEntityId,
+            boolean success,
+            String summary,
+            Map<String, String> metadata
+    ) {
+        if (auditServiceProvider == null) {
+            return;
+        }
+        auditServiceProvider.ifAvailable(audit -> audit.recordAction(
+                adminUserId, actionType, targetEntity, targetEntityId, success, summary, metadata
+        ));
     }
 
     private void validateOrderEligibleForDispatch(Order order) {

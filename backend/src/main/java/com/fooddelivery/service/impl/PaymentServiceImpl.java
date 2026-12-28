@@ -1,5 +1,6 @@
 package com.fooddelivery.service.impl;
 
+import com.fooddelivery.domain.enums.AdminAuditActionType;
 import com.fooddelivery.domain.enums.PaymentLifecycleStatus;
 import com.fooddelivery.domain.enums.RefundStatus;
 import com.fooddelivery.domain.model.Order;
@@ -25,6 +26,7 @@ import com.fooddelivery.payment.gateway.RazorpayGatewayClient;
 import com.fooddelivery.repository.OrderRepository;
 import com.fooddelivery.repository.PaymentRepository;
 import com.fooddelivery.repository.WebhookEventRepository;
+import com.fooddelivery.service.AdminAuditService;
 import com.fooddelivery.service.PaymentService;
 import com.fooddelivery.util.ObjectIdValidator;
 import com.fooddelivery.util.PaginationValidator;
@@ -36,13 +38,16 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -69,18 +74,30 @@ public class PaymentServiceImpl implements PaymentService {
     private final OrderRepository orderRepository;
     private final WebhookEventRepository webhookEventRepository;
     private final RazorpayGatewayClient gatewayClient;
+    private final ObjectProvider<AdminAuditService> auditServiceProvider;
 
-    @Autowired
     public PaymentServiceImpl(
             PaymentRepository paymentRepository,
             OrderRepository orderRepository,
             WebhookEventRepository webhookEventRepository,
             RazorpayGatewayClient gatewayClient
     ) {
+        this(paymentRepository, orderRepository, webhookEventRepository, gatewayClient, null);
+    }
+
+    @Autowired
+    public PaymentServiceImpl(
+            PaymentRepository paymentRepository,
+            OrderRepository orderRepository,
+            WebhookEventRepository webhookEventRepository,
+            RazorpayGatewayClient gatewayClient,
+            ObjectProvider<AdminAuditService> auditServiceProvider
+    ) {
         this.paymentRepository = paymentRepository;
         this.orderRepository = orderRepository;
         this.webhookEventRepository = webhookEventRepository;
         this.gatewayClient = gatewayClient;
+        this.auditServiceProvider = auditServiceProvider;
     }
 
     @Override
@@ -382,7 +399,7 @@ public class PaymentServiceImpl implements PaymentService {
         Order order = orderRepository.findById(payment.getOrderId())
                 .orElseThrow(() -> new ResourceNotFoundException("Associated order was not found."));
 
-        return executeRefundTransaction(
+        PaymentResponse refundResponse = executeRefundTransaction(
                 adminUserId,
                 payment,
                 order,
@@ -390,6 +407,23 @@ public class PaymentServiceImpl implements PaymentService {
                 request.reason().trim(),
                 request.idempotencyKey()
         );
+        if (auditServiceProvider != null) {
+            Map<String, String> meta = new LinkedHashMap<>();
+            meta.put("orderId", order.getId());
+            meta.put("orderNumber", order.getOrderNumber());
+            meta.put("refundStatus", refundResponse.status().name());
+            meta.put("refundedAmount", refundResponse.refundedAmount().toPlainString());
+            auditServiceProvider.ifAvailable(svc -> svc.recordAction(
+                    adminUserId,
+                    AdminAuditActionType.PAYMENT_REFUND_INITIATED,
+                    "PAYMENT",
+                    payment.getId(),
+                    true,
+                    request.reason().trim(),
+                    meta
+            ));
+        }
+        return refundResponse;
     }
 
     @Override

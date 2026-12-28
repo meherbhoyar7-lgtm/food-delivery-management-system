@@ -1,6 +1,7 @@
 package com.fooddelivery.service.impl;
 
 import com.fooddelivery.config.OrderPricingProperties;
+import com.fooddelivery.domain.enums.AdminAuditActionType;
 import com.fooddelivery.domain.enums.OrderStatus;
 import com.fooddelivery.domain.enums.PaymentStatus;
 import com.fooddelivery.domain.enums.Role;
@@ -14,14 +15,18 @@ import com.fooddelivery.domain.model.OrderItem;
 import com.fooddelivery.domain.model.Restaurant;
 import com.fooddelivery.dsa.map.CustomHashMap;
 import com.fooddelivery.dto.request.AcceptOrderRequest;
+import com.fooddelivery.dto.request.AdminOrderOverrideRequest;
 import com.fooddelivery.dto.request.CancelOrderRequest;
 import com.fooddelivery.dto.request.DeliveryAddressRequest;
 import com.fooddelivery.dto.request.PlaceOrderRequest;
 import com.fooddelivery.dto.request.RejectOrderRequest;
 import com.fooddelivery.dto.request.UpdateOrderStatusRequest;
+import com.fooddelivery.dto.response.AdminOrderDetailResponse;
+import com.fooddelivery.dto.response.DeliveryAssignmentResponse;
 import com.fooddelivery.dto.response.OrderResponse;
 import com.fooddelivery.dto.response.OrderTrackingResponse;
 import com.fooddelivery.dto.response.PagedResponse;
+import com.fooddelivery.dto.response.PaymentResponse;
 import com.fooddelivery.dto.response.RestaurantOrderSummaryResponse;
 import com.fooddelivery.exception.ForbiddenOperationException;
 import com.fooddelivery.exception.InvalidRequestException;
@@ -32,6 +37,7 @@ import com.fooddelivery.repository.FoodItemRepository;
 import com.fooddelivery.repository.MenuRepository;
 import com.fooddelivery.repository.OrderRepository;
 import com.fooddelivery.repository.RestaurantRepository;
+import com.fooddelivery.service.AdminAuditService;
 import com.fooddelivery.service.DeliveryAssignmentService;
 import com.fooddelivery.service.OrderService;
 import com.fooddelivery.service.PaymentService;
@@ -47,6 +53,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -64,8 +71,8 @@ import org.springframework.stereotype.Service;
 
 /**
  * Implements checkout order creation with authoritative MongoDB item/pricing verification,
- * immutable snapshots, optimistic-lock compensation for concurrency, strict state-machine
- * validation, and DSA indexing.
+ * immutable snapshots, optimistic-lock compensation for concurrency without mandatory multi-document
+ * transactions, strict state-machine validation, and DSA indexing.
  */
 @Service
 public class OrderServiceImpl implements OrderService {
@@ -87,6 +94,8 @@ public class OrderServiceImpl implements OrderService {
             buildRestaurantTransitionTable();
     private static final Map<OrderStatus, Set<OrderStatus>> ALLOWED_SYSTEM_DELIVERY_TRANSITIONS =
             buildSystemDeliveryTransitionTable();
+    private static final Map<OrderStatus, Set<OrderStatus>> ALLOWED_ADMIN_OVERRIDE_TRANSITIONS =
+            buildAdminOverrideTransitionTable();
 
     private final OrderRepository orderRepository;
     private final CartRepository cartRepository;
@@ -97,6 +106,7 @@ public class OrderServiceImpl implements OrderService {
     private final OrderNumberTrieIndex orderNumberTrieIndex;
     private final ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider;
     private final ObjectProvider<PaymentService> paymentServiceProvider;
+    private final ObjectProvider<AdminAuditService> auditServiceProvider;
 
     public OrderServiceImpl(
             OrderRepository orderRepository,
@@ -114,6 +124,7 @@ public class OrderServiceImpl implements OrderService {
                 foodItemRepository,
                 pricingProperties,
                 new OrderNumberTrieIndex(),
+                null,
                 null,
                 null
         );
@@ -136,6 +147,7 @@ public class OrderServiceImpl implements OrderService {
                 foodItemRepository,
                 pricingProperties,
                 orderNumberTrieIndex,
+                null,
                 null,
                 null
         );
@@ -160,6 +172,32 @@ public class OrderServiceImpl implements OrderService {
                 pricingProperties,
                 orderNumberTrieIndex,
                 deliveryAssignmentServiceProvider,
+                null,
+                null
+        );
+    }
+
+    public OrderServiceImpl(
+            OrderRepository orderRepository,
+            CartRepository cartRepository,
+            RestaurantRepository restaurantRepository,
+            MenuRepository menuRepository,
+            FoodItemRepository foodItemRepository,
+            OrderPricingProperties pricingProperties,
+            OrderNumberTrieIndex orderNumberTrieIndex,
+            ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider,
+            ObjectProvider<PaymentService> paymentServiceProvider
+    ) {
+        this(
+                orderRepository,
+                cartRepository,
+                restaurantRepository,
+                menuRepository,
+                foodItemRepository,
+                pricingProperties,
+                orderNumberTrieIndex,
+                deliveryAssignmentServiceProvider,
+                paymentServiceProvider,
                 null
         );
     }
@@ -174,7 +212,8 @@ public class OrderServiceImpl implements OrderService {
             OrderPricingProperties pricingProperties,
             OrderNumberTrieIndex orderNumberTrieIndex,
             ObjectProvider<DeliveryAssignmentService> deliveryAssignmentServiceProvider,
-            ObjectProvider<PaymentService> paymentServiceProvider
+            ObjectProvider<PaymentService> paymentServiceProvider,
+            ObjectProvider<AdminAuditService> auditServiceProvider
     ) {
         this.orderRepository = orderRepository;
         this.cartRepository = cartRepository;
@@ -185,6 +224,7 @@ public class OrderServiceImpl implements OrderService {
         this.orderNumberTrieIndex = orderNumberTrieIndex;
         this.deliveryAssignmentServiceProvider = deliveryAssignmentServiceProvider;
         this.paymentServiceProvider = paymentServiceProvider;
+        this.auditServiceProvider = auditServiceProvider;
     }
 
     @Override
@@ -292,6 +332,7 @@ public class OrderServiceImpl implements OrderService {
             );
         }
 
+        // Optimistic-locking cart clearance AFTER order creation with compensating rollback on conflict
         cart.clear();
         try {
             cartRepository.save(cart);
@@ -343,7 +384,8 @@ public class OrderServiceImpl implements OrderService {
                 ? request.reason().trim()
                 : "Cancelled by customer";
 
-        order.applyStatusTransition(OrderStatus.CANCELLED, customerId, Role.CUSTOMER, Instant.now(), note);
+        Instant now = Instant.now();
+        order.applyStatusTransition(OrderStatus.CANCELLED, customerId, Role.CUSTOMER, now, note);
         Order updated = saveOrderWithConflictHandling(order);
         if (deliveryAssignmentServiceProvider != null) {
             deliveryAssignmentServiceProvider.ifAvailable(
@@ -490,7 +532,8 @@ public class OrderServiceImpl implements OrderService {
                 ? request.note().trim()
                 : "Accepted by restaurant";
 
-        order.applyStatusTransition(OrderStatus.CONFIRMED, ownerId, Role.RESTAURANT, Instant.now(), note);
+        Instant now = Instant.now();
+        order.applyStatusTransition(OrderStatus.CONFIRMED, ownerId, Role.RESTAURANT, now, note);
         Order updated = saveOrderWithConflictHandling(order);
         return OrderResponse.from(updated);
     }
@@ -510,6 +553,7 @@ public class OrderServiceImpl implements OrderService {
             );
         }
 
+        // Synchronize genuine payment refund BEFORE saving REJECTED state, then reload fresh @Version
         if (order.isPaidOrRefunded()
                 && order.getPaymentStatus() != PaymentStatus.REFUNDED
                 && paymentServiceProvider != null) {
@@ -525,7 +569,8 @@ public class OrderServiceImpl implements OrderService {
             );
         }
 
-        freshOrder.applyStatusTransition(OrderStatus.REJECTED, ownerId, Role.RESTAURANT, Instant.now(), reason);
+        Instant now = Instant.now();
+        freshOrder.applyStatusTransition(OrderStatus.REJECTED, ownerId, Role.RESTAURANT, now, reason);
         Order updated = saveOrderWithConflictHandling(freshOrder);
 
         if (deliveryAssignmentServiceProvider != null) {
@@ -576,7 +621,8 @@ public class OrderServiceImpl implements OrderService {
                 ? request.note().trim()
                 : "Updated to " + targetStatus + " by restaurant";
 
-        order.applyStatusTransition(targetStatus, ownerId, Role.RESTAURANT, Instant.now(), note);
+        Instant now = Instant.now();
+        order.applyStatusTransition(targetStatus, ownerId, Role.RESTAURANT, now, note);
         Order updated = saveOrderWithConflictHandling(order);
         if (deliveryAssignmentServiceProvider != null && targetStatus == OrderStatus.READY_FOR_PICKUP) {
             deliveryAssignmentServiceProvider.ifAvailable(svc -> svc.tryAutoAssignOnOrderReady(updated));
@@ -633,11 +679,197 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
+    public PagedResponse<OrderResponse> getAdminOrders(
+            OrderStatus status,
+            String restaurantId,
+            String customerId,
+            String orderQuery,
+            Instant from,
+            Instant to,
+            int page,
+            int size
+    ) {
+        if (restaurantId != null && !restaurantId.isBlank()) {
+            ObjectIdValidator.validate(restaurantId, "restaurant");
+        }
+        if (customerId != null && !customerId.isBlank()) {
+            ObjectIdValidator.validate(customerId, "customer");
+        }
+        if (from != null && to != null && from.isAfter(to)) {
+            throw new InvalidRequestException("'from' timestamp must not be after 'to' timestamp.");
+        }
+
+        Pageable pageable = PaginationValidator.toPageable(
+                page, size, Sort.by(Sort.Direction.DESC, "createdAt")
+        );
+        List<String> trieMatches = resolveOrderNumberPrefixIds(orderQuery);
+        Page<Order> result = orderRepository.findOrdersForAdmin(
+                status, restaurantId, customerId, orderQuery, from, to, trieMatches, pageable
+        );
+        return PagedResponse.from(result.map(OrderResponse::from));
+    }
+
+    @Override
     public OrderResponse getAdminOrderById(String orderId) {
         ObjectIdValidator.validate(orderId, "order");
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found."));
         return OrderResponse.from(order);
+    }
+
+    @Override
+    public AdminOrderDetailResponse getAdminOrderDetailOverview(String orderId) {
+        ObjectIdValidator.validate(orderId, "order");
+        Order order = orderRepository.findById(orderId.trim())
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found."));
+
+        List<PaymentResponse> payments = List.of();
+        if (paymentServiceProvider != null) {
+            PaymentService paymentService = paymentServiceProvider.getIfAvailable();
+            if (paymentService != null) {
+                payments = paymentService.getAdminOrderPayments(order.getId());
+            }
+        }
+
+        DeliveryAssignmentResponse assignment = null;
+        if (deliveryAssignmentServiceProvider != null) {
+            DeliveryAssignmentService deliveryService = deliveryAssignmentServiceProvider.getIfAvailable();
+            if (deliveryService != null) {
+                assignment = deliveryService.findLatestAssignmentForOrder(order.getId()).orElse(null);
+            }
+        }
+
+        return new AdminOrderDetailResponse(OrderResponse.from(order), payments, assignment);
+    }
+
+    @Override
+    public OrderResponse overrideAdminOrderStatus(
+            String adminUserId,
+            String orderId,
+            AdminOrderOverrideRequest request
+    ) {
+        Map<String, String> auditMeta = new LinkedHashMap<>();
+        if (request != null && request.targetStatus() != null) {
+            auditMeta.put("targetStatus", request.targetStatus().name());
+        }
+        try {
+            OrderResponse result = performOverrideAdminOrderStatus(adminUserId, orderId, request, auditMeta);
+            recordAdminAudit(
+                    adminUserId,
+                    AdminAuditActionType.ORDER_STATUS_OVERRIDDEN,
+                    "ORDER",
+                    result.id(),
+                    true,
+                    "Admin overrode order " + result.orderNumber() + " to " + result.orderStatus(),
+                    auditMeta
+            );
+            return result;
+        } catch (RuntimeException ex) {
+            recordAdminAudit(
+                    adminUserId,
+                    AdminAuditActionType.ORDER_STATUS_OVERRIDDEN,
+                    "ORDER",
+                    orderId != null ? orderId.trim() : null,
+                    false,
+                    "Admin order status override failed: " + ex.getMessage(),
+                    auditMeta
+            );
+            throw ex;
+        }
+    }
+
+    private OrderResponse performOverrideAdminOrderStatus(
+            String adminUserId,
+            String orderId,
+            AdminOrderOverrideRequest request,
+            Map<String, String> auditMeta
+    ) {
+        ObjectIdValidator.validate(orderId, "order");
+        if (request == null || request.targetStatus() == null) {
+            throw new InvalidRequestException("Target order status is required.");
+        }
+        if (request.reason() == null || request.reason().isBlank()) {
+            throw new InvalidRequestException("Administrative override reason is required.");
+        }
+        String trimmedReason = request.reason().trim();
+        if (trimmedReason.length() < 10 || trimmedReason.length() > MAX_REJECTION_REASON_LENGTH) {
+            throw new InvalidRequestException(
+                    "Override reason must be between 10 and " + MAX_REJECTION_REASON_LENGTH + " characters."
+            );
+        }
+
+        Order order = orderRepository.findById(orderId.trim())
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found."));
+        OrderStatus currentStatus = order.getOrderStatus();
+        OrderStatus targetStatus = request.targetStatus();
+        auditMeta.put("orderNumber", order.getOrderNumber());
+        auditMeta.put("previousStatus", currentStatus.name());
+        auditMeta.put("reason", trimmedReason);
+
+        if (currentStatus == targetStatus) {
+            throw new ResourceConflictException("Order is already in status " + currentStatus + ".");
+        }
+        if (!isAdminOverrideTransitionAllowed(currentStatus, targetStatus)) {
+            throw new ResourceConflictException(
+                    "Administrative override cannot transition order from " + currentStatus + " to " + targetStatus + "."
+            );
+        }
+
+        if ((targetStatus == OrderStatus.CANCELLED || targetStatus == OrderStatus.REJECTED)
+                && order.isPaidOrRefunded()
+                && order.getPaymentStatus() != PaymentStatus.REFUNDED
+                && paymentServiceProvider != null) {
+            paymentServiceProvider.ifAvailable(
+                    svc -> svc.initiateOrderRejectionRefund(adminUserId, order.getId(), trimmedReason)
+            );
+        }
+
+        Order freshOrder = orderRepository.findById(order.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found."));
+        if (!isAdminOverrideTransitionAllowed(freshOrder.getOrderStatus(), targetStatus)) {
+            throw new ResourceConflictException(
+                    "Administrative override cannot transition order from "
+                            + freshOrder.getOrderStatus() + " to " + targetStatus + "."
+            );
+        }
+
+        Instant now = Instant.now();
+        freshOrder.applyStatusTransition(
+                targetStatus,
+                adminUserId,
+                Role.ADMIN,
+                now,
+                "[ADMIN OVERRIDE] " + trimmedReason
+        );
+        Order updated = saveOrderWithConflictHandling(freshOrder);
+
+        if (deliveryAssignmentServiceProvider != null) {
+            if (targetStatus == OrderStatus.READY_FOR_PICKUP) {
+                deliveryAssignmentServiceProvider.ifAvailable(svc -> svc.tryAutoAssignOnOrderReady(updated));
+            } else if (targetStatus == OrderStatus.CANCELLED || targetStatus == OrderStatus.REJECTED) {
+                deliveryAssignmentServiceProvider.ifAvailable(
+                        svc -> svc.cancelActiveAssignmentForOrder(updated.getId(), adminUserId, Role.ADMIN, trimmedReason)
+                );
+            }
+        }
+        return OrderResponse.from(updated);
+    }
+
+    private void recordAdminAudit(
+            String adminUserId,
+            AdminAuditActionType actionType,
+            String targetEntity,
+            String targetEntityId,
+            boolean success,
+            String summary,
+            Map<String, String> metadata
+    ) {
+        if (auditServiceProvider == null) {
+            return;
+        }
+        auditServiceProvider.ifAvailable(audit -> audit.recordAction(
+                adminUserId, actionType, targetEntity, targetEntityId, success, summary, metadata
+        ));
     }
 
     private Order requireCustomerOwnedOrder(String customerId, String orderId) {
@@ -737,6 +969,10 @@ public class OrderServiceImpl implements OrderService {
         return customerId + ":" + rawKey.trim();
     }
 
+    /**
+     * Indexes restaurant food items into a {@link CustomHashMap} ({@code O(M)} time/space)
+     * so checkout validates each cart item in {@code O(1)} average lookup time.
+     */
     private static CustomHashMap<String, FoodItem> indexFoodItemsById(List<FoodItem> items) {
         CustomHashMap<String, FoodItem> index = new CustomHashMap<>(Math.max(16, items.size() * 2));
         for (FoodItem item : items) {
@@ -847,10 +1083,31 @@ public class OrderServiceImpl implements OrderService {
         return table;
     }
 
+    public static boolean isAdminOverrideTransitionAllowed(OrderStatus current, OrderStatus target) {
+        if (current == null || target == null) {
+            return false;
+        }
+        Set<OrderStatus> allowed = ALLOWED_ADMIN_OVERRIDE_TRANSITIONS.get(current);
+        return allowed != null && allowed.contains(target);
+    }
+
     private static Map<OrderStatus, Set<OrderStatus>> buildSystemDeliveryTransitionTable() {
         Map<OrderStatus, Set<OrderStatus>> table = new EnumMap<>(OrderStatus.class);
         table.put(OrderStatus.READY_FOR_PICKUP, EnumSet.of(OrderStatus.OUT_FOR_DELIVERY));
         table.put(OrderStatus.OUT_FOR_DELIVERY, EnumSet.of(OrderStatus.DELIVERED));
+        return table;
+    }
+
+    private static Map<OrderStatus, Set<OrderStatus>> buildAdminOverrideTransitionTable() {
+        Map<OrderStatus, Set<OrderStatus>> table = new EnumMap<>(OrderStatus.class);
+        table.put(OrderStatus.PLACED, EnumSet.of(OrderStatus.CONFIRMED, OrderStatus.CANCELLED, OrderStatus.REJECTED));
+        table.put(OrderStatus.CONFIRMED, EnumSet.of(OrderStatus.PREPARING, OrderStatus.CANCELLED, OrderStatus.REJECTED));
+        table.put(OrderStatus.PREPARING, EnumSet.of(OrderStatus.READY_FOR_PICKUP, OrderStatus.CANCELLED));
+        table.put(OrderStatus.READY_FOR_PICKUP, EnumSet.of(OrderStatus.OUT_FOR_DELIVERY, OrderStatus.CANCELLED));
+        table.put(OrderStatus.OUT_FOR_DELIVERY, EnumSet.of(OrderStatus.DELIVERED, OrderStatus.CANCELLED));
+        table.put(OrderStatus.DELIVERED, EnumSet.noneOf(OrderStatus.class));
+        table.put(OrderStatus.CANCELLED, EnumSet.noneOf(OrderStatus.class));
+        table.put(OrderStatus.REJECTED, EnumSet.noneOf(OrderStatus.class));
         return table;
     }
 }
