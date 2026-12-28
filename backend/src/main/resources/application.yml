@@ -30,6 +30,14 @@ app:
     delivery-fee: ${APP_ORDER_DELIVERY_FEE:40.00}
     free-delivery-threshold: ${APP_ORDER_FREE_DELIVERY_THRESHOLD:499.00}
     tax-rate: ${APP_ORDER_TAX_RATE:0.05}
+  razorpay:
+    enabled: ${RAZORPAY_ENABLED:}
+    key-id: ${RAZORPAY_KEY_ID:}
+    key-secret: ${RAZORPAY_KEY_SECRET:}
+    webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
+    test-mode-only: ${RAZORPAY_TEST_MODE_ONLY:true}
+    max-retry-attempts: ${RAZORPAY_MAX_RETRY_ATTEMPTS:3}
+    retry-delay-ms: ${RAZORPAY_RETRY_DELAY_MS:250}
 
 management:
   endpoints:

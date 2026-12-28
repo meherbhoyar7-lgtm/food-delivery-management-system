@@ -48,6 +48,25 @@ public class GlobalExceptionHandler {
         return buildError(HttpStatus.CONFLICT, exception.getMessage(), request.getRequestURI(), null);
     }
 
+    @ExceptionHandler(InvalidPaymentSignatureException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvalidPaymentSignature(
+            InvalidPaymentSignatureException exception,
+            HttpServletRequest request
+    ) {
+        return buildError(HttpStatus.UNAUTHORIZED, exception.getMessage(), request.getRequestURI(), null);
+    }
+
+    @ExceptionHandler(PaymentGatewayException.class)
+    public ResponseEntity<ApiErrorResponse> handlePaymentGatewayException(
+            PaymentGatewayException exception,
+            HttpServletRequest request
+    ) {
+        HttpStatus status = exception.isServiceUnavailable()
+                ? HttpStatus.SERVICE_UNAVAILABLE
+                : HttpStatus.BAD_GATEWAY;
+        return buildError(status, exception.getMessage(), request.getRequestURI(), null);
+    }
+
     @ExceptionHandler(OptimisticLockingFailureException.class)
     public ResponseEntity<ApiErrorResponse> handleOptimisticLockConflict(
             OptimisticLockingFailureException exception,
